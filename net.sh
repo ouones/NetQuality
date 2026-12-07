@@ -202,7 +202,7 @@ shead[time_raw]=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
 shead[time]="Report Time: ${shead[time_raw]}"
 shead[ltitle]=26
 shead[ptime]=$(printf '%11s' '')
-sbgp[title]="1. BGP Information (${Font_I}BGP.TOOLS & HE.NET$Font_Suffix)"
+sbgp[title]="1. BGP Information (${Font_I}RIPEstat & HE.NET$Font_Suffix)"
 sbgp[ipinfo]="Reg Info:           "
 sbgp[country]="Region:             "
 sbgp[address]="Address:            "
@@ -300,7 +300,7 @@ shead[time_raw]=$(TZ="Asia/Shanghai" date +"%Y-%m-%d %H:%M:%S CST")
 shead[time]="报告时间：${shead[time_raw]}"
 shead[ltitle]=18
 shead[ptime]=$(printf '%12s' '')
-sbgp[title]="一、BGP信息（${Font_I}BGP.TOOLS & HE.NET$Font_Suffix）"
+sbgp[title]="一、BGP信息（${Font_I}RIPEstat & HE.NET$Font_Suffix）"
 sbgp[ipinfo]="注册信息：          "
 sbgp[country]="地区：              "
 sbgp[address]="地址：              "
@@ -779,102 +779,117 @@ echo "$1"|sed -E \
 -e 's/&amp;/\&/g'
 }
 calc_upstream(){
-local RESPONSE=$2
-local src_path=$(echo "$RESPONSE"|sed -n 's|.*src="\(/pathimg/[^"]*\)".*|\1|p')
-local uuid=$(generate_uuidv4)
-local extra_string="&loggedin"
-local svg_content=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://bgp.tools$src_path?$uuid$extra_string")
-local as_cards=()
-local arrows=()
-local inside_as_card=0
-local inside_arrow=0
-local current_block=""
-while IFS= read -r line;do
-if [[ $line =~ \<g\ id=\"[^\"]*\"\ class=\"node\" ]];then
-inside_as_card=1
-current_block="$line"
-continue
+local ipv=$1
+local target_asn="${bgp[asn]#AS}"
+[[ -z $target_asn || -z ${bgp[prefix]} ]]&&return 1
+local -A tier1_map=(
+[174]="Cogent" [701]="Verizon" [1239]="Sprint" [1299]="Arelion"
+[2914]="NTT" [3257]="GTT" [3320]="DTAG" [3356]="Lumen"
+[3491]="PCCW" [5511]="Orange" [6453]="TATA" [6461]="Zayo"
+[6762]="Sparkle" [6830]="Liberty" [7018]="AT&T" [12956]="Telxius"
+)
+local lg_json=$(curl $CurlARG -$ipv --user-agent "$UA_Browser" --max-time 15 -Ls "https://stat.ripe.net/data/looking-glass/data.json?resource=${bgp[prefix]}")
+if ! echo "$lg_json"|jq -e '.data.rrcs' >/dev/null 2>&1;then
+conn[upstreams]=-1
+return 1
 fi
-if [[ $line =~ \<g\ id=\"[^\"]*\"\ class=\"edge\" ]];then
-inside_arrow=1
-current_block="$line"
-continue
-fi
-if [[ $inside_as_card -eq 1 ]];then
-current_block+=$'\n'"$line"
-if [[ $line == *"</g>"* ]];then
-as_cards+=("$current_block")
-inside_as_card=0
-current_block=""
-fi
-fi
-if [[ $inside_arrow -eq 1 ]];then
-current_block+=$'\n'"$line"
-if [[ $line == *"</g>"* ]];then
-arrows+=("$current_block")
-inside_arrow=0
-current_block=""
-fi
-fi
-done <<<"$svg_content"
-local as_card
-local target_as_number=""
-for as_card in "${as_cards[@]}";do
-local id=$(echo "$as_card"|awk -F 'id="node|"' '/<g id="node/{print $2}')
-id=${id:-0}
-casn[$id]=$(echo "$as_card"|awk -F '[<>]' '/<text.*font-weight="bold".*>/{print $3}'|sed 's/AS//')
-casn[$id]="${casn[$id]:-0}"
-if [[ ${casn[$id]} -eq 0 ]];then
-corg[$id]="IX Route"
-continue
-else
-corg[$id]=$(echo "$as_card"|awk -F '[<>]' '/<text.*font-size="10.00".*>/{print $3}')
-corg[$id]=$(replace_html_entities "${corg[$id]}")
-corg[$id]="${corg[$id]:-"unknown"}"
-fi
-if echo "$as_card"|grep -q 'stroke="limegreen"';then
-target_as_number="${casn[$id]}"
+local parsed=$(echo "$lg_json"|jq -r --arg target "$target_asn" '
+  [ .data.rrcs[]?.peers[]?.as_path // empty
+    | split(" ") | map(select(test("^[0-9]+$")))
+    | reduce .[] as $a ([]; if length == 0 or .[-1] != $a then . + [$a] else . end)
+    | select(length > 0)
+  ] as $paths |
+  {
+    upstreams: ([ $paths[] | select(length >= 2 and .[-1] == $target) | .[-2] ] | unique),
+    all_asns: ([ $paths[][] ] | unique)
+  } |
+  "UPSTREAMS:" + (.upstreams | join(" ")),
+  "ALL:" + (.all_asns | join(" "))
+')
+local upstreams_str=$(echo "$parsed"|sed -n 's/^UPSTREAMS://p')
+local all_asns_str=$(echo "$parsed"|sed -n 's/^ALL://p')
+local -A upstream_set=()
+local u
+for u in $upstreams_str;do
+[[ $u != "$target_asn" ]]&&upstream_set[$u]=1
+done
+local id=1
+casn[$id]="$target_asn"
+corg[$id]="${bgp[org]:-unknown}"
 ctarget[$id]=true
 ctier1[$id]=false
-elif echo "$as_card"|grep -q 'fill="none"';then
-ctarget[$id]=false
-ctier1[$id]=false
-elif echo "$as_card"|grep -q 'fill="white"';then
+[[ -n ${tier1_map[$target_asn]} ]]&&ctier1[$id]=true
+cupstream[$id]=false
+((id++))
+local -A added_set=()
+local a
+for a in $(echo "$all_asns_str"|tr ' ' '\n'|sort -n);do
+[[ -z $a || $a == "$target_asn" ]]&&continue
+if [[ -n ${tier1_map[$a]} ]];then
+casn[$id]="$a"
+corg[$id]="${tier1_map[$a]}"
 ctarget[$id]=false
 ctier1[$id]=true
+[[ -n ${upstream_set[$a]} ]]&&cupstream[$id]=true||cupstream[$id]=false
+added_set[$a]=1
+((id++))
 fi
-cupstream[$id]=false
-for arrow in "${arrows[@]}";do
-local arrow_title=$(echo "$arrow"|awk -F '[<>]' '/<title>/{print $3}')
-arrow_title=$(replace_html_entities "$arrow_title")
-if [[ $arrow_title =~ AS$target_as_number.*AS${casn[$id]} ]];then
-for sub_arrow in "${arrows[@]}";do
-local sub_arrow_title=$(echo "$sub_arrow"|awk -F '[<>]' '/<title>/{print $3}')
-sub_arrow_title=$(replace_html_entities "$sub_arrow_title")
-if [[ $sub_arrow_title =~ AS${casn[$id]}.*AS[0-9]+ ]];then
+done
+for u in $(echo "${!upstream_set[@]}"|tr ' ' '\n'|sort -n);do
+[[ -z $u || -n ${added_set[$u]} ]]&&continue
+casn[$id]="$u"
+local short_name="${AS_MAPPING[AS$u]}"
+if [[ -z $short_name ]];then
+local holder=$(curl $CurlARG -$ipv --user-agent "$UA_Browser" --max-time 8 -Ls "https://stat.ripe.net/data/as-overview/data.json?resource=AS$u"|jq -r '.data.holder // ""' 2>/dev/null)
+if [[ $holder == *" - "* ]];then
+short_name="${holder#* - }"
+else
+short_name="$holder"
+fi
+short_name=$(echo "$short_name"|sed -E 's/,.*$//; s/\.(com|net|org|io)$//I; s/[[:space:]]+(Inc|LLC|Ltd|Corp|Corporation|Communications|Networks|Telecom|Group|Holdings|Services|Systems)\.?$//Ig'|awk '{print $1}')
+[[ -z $short_name ]]&&short_name="AS$u"
+fi
+corg[$id]="$short_name"
+ctarget[$id]=false
+ctier1[$id]=false
 cupstream[$id]=true
-break 2
-fi
+((id++))
 done
-fi
-done
-done
-}
-calc_ix(){
-local RESULT=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://bgp.tools/ixp-rs-route/${bgp[prefix]}")
-local ROWS=$(echo "$RESULT"|sed -n '/<table id="upstreamTable"/,/<\/table>/p'|grep "<tr>"|wc -l)
-conn[ix]=$((ROWS-1))
-}
-calc_peers(){
-local RESULT="$1"
-if [[ $RESULT == *"This network is transit-free."* ]];then
+if [[ -n ${tier1_map[$target_asn]} && ${#upstream_set[@]} -eq 0 ]];then
 conn[upstreams]=-2
 else
-local ROWS=$(echo "$RESULT"|sed -n '/<table id="upstreamTable"/,/<\/table>/p'|grep "<tr>"|wc -l)
-conn[upstreams]=$((ROWS-1))
+conn[upstreams]=${#upstream_set[@]}
 fi
-ROWS=$(echo "$RESULT"|sed -n '/<table id="peersTable"/,/<\/table>/p'|grep "<tr>"|wc -l)
-conn[peers]=$((ROWS-1))
+}
+calc_ix(){
+local target_asn="${bgp[asn]#AS}"
+if [[ -z $target_asn ]];then
+conn[ix]=-1
+return 1
+fi
+local RESULT=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://www.peeringdb.com/api/netixlan?asn=$target_asn")
+if echo "$RESULT"|jq -e '.data' >/dev/null 2>&1;then
+conn[ix]=$(echo "$RESULT"|jq '[.data[]?.ix_id] | unique | length' 2>/dev/null)
+[[ -z ${conn[ix]} ]]&&conn[ix]=0
+else
+conn[ix]=0
+fi
+}
+calc_peers(){
+local target_asn="${bgp[asn]#AS}"
+if [[ -z $target_asn ]];then
+conn[peers]=-1
+return 1
+fi
+local RESULT=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://stat.ripe.net/data/asn-neighbours/data.json?resource=AS$target_asn")
+if echo "$RESULT"|jq -e '.data.neighbour_counts' >/dev/null 2>&1;then
+conn[peers]=$(echo "$RESULT"|jq -r '.data.neighbour_counts.uncertain // 0' 2>/dev/null)
+if [[ -z ${conn[upstreams]} || ${conn[upstreams]} -eq -1 ]];then
+conn[upstreams]=$(echo "$RESULT"|jq -r '.data.neighbour_counts.left // -1' 2>/dev/null)
+fi
+else
+conn[peers]=-1
+fi
 }
 get_bgp(){
 bgp[org]="${bgp[org]:-${getbgp[org-name]:-${getbgp[organization]:-${getbgp[orgname]:-${getbgp[owner]:-${getbgp[dscr]%%,*:-${getbgp[netname]:-${getbgp[ownerid]:-${getbgp[mnt-by]}}}}}}}}}"
@@ -897,10 +912,10 @@ fi
 [[ -z ${bgp[regdate]} ]]&&bgp[regdate]="$(parse_date "${getbgp[created]:-${getbgp[regdate]}}")"
 [[ -z ${bgp[moddate]} ]]&&bgp[moddate]="$(parse_date "${getbgp[last-modified]:-${getbgp[updated]:-${getbgp[changed]}}}")"
 }
-db_bgptools(){
-local temp_info="$Font_Cyan$Font_B${sinfo[bgp]}${Font_I}BGP.TOOLS $Font_Suffix"
+db_ripestat(){
+local temp_info="$Font_Cyan$Font_B${sinfo[bgp]}${Font_I}RIPEstat $Font_Suffix"
 ((ibar_step+=1))
-show_progress_bar "$temp_info" $((50-10-${sinfo[lbgp]}))&
+show_progress_bar "$temp_info" $((50-9-${sinfo[lbgp]}))&
 bar_pid="$!"&&disown "$bar_pid"
 trap "kill_progress_bar" RETURN
 bgp=()
@@ -911,43 +926,40 @@ corg=()
 ctarget=()
 ctier1=()
 cupstream=()
-local RESPONSE=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://bgp.tools/prefix/$IP")
-if [[ $RESPONSE == *"Overlapping Prefixes Detected"* ]];then
-bgp[prefix]=$(echo "$RESPONSE"|grep -o 'href="/prefix/[^"]*'|head -1|cut -d'/' -f3-)
-RESPONSE=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://bgp.tools/prefix/${bgp[prefix]}")
+local netinfo=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://stat.ripe.net/data/network-info/data.json?resource=$IP")
+if echo "$netinfo"|jq -e '.data' >/dev/null 2>&1;then
+bgp[prefix]=$(echo "$netinfo"|jq -r '.data.prefix // ""')
+local raw_asn=$(echo "$netinfo"|jq -r '.data.asns[0] // ""')
+[[ -n $raw_asn ]]&&bgp[asn]="AS${raw_asn#AS}"
 fi
-bgp[prefix]=$(echo "$RESPONSE"|sed -n 's/.*<p id="network-name" class="heading-xlarge">\([^<]*\)<\/p>.*/\1/p')
 if [[ ${bgp[prefix]} == */* ]];then
 bgp[ip0]="${bgp[prefix]%%/*}"
 bgp[prefixnum]="${bgp[prefix]##*/}"
 fi
-bgp[asn]=$(echo "$RESPONSE"|awk -v RS='<strong>' '/Originated by/ {getline; print $0}'|sed 's/<[^>]*>//g'|head -n 1)
-bgp[asn]="${bgp[asn]%%,*}"
-bgp[org]=$(echo "$RESPONSE"|sed -n 's/.*AS Name: <strong>\([^<]*\)<\/strong>.*/\1/p')
-local last_field_name=""
-local CONTENT=$(echo "$RESPONSE"|sed -n '/<div style="display: none" id="whois-page">/,/<\/div>/p'|sed -n '/<pre style="white-space: pre-wrap;">/,/<\/pre>/p'|sed 's/<pre style="white-space: pre-wrap;">//'|sed 's/<[^>]*>//g')
-while IFS= read -r line;do
-[[ -z $line ]]&&continue
-if [[ $line == *:* ]];then
-if [[ $line =~ ^([^:]+):(.*)$ ]];then
-field_name="${BASH_REMATCH[1],,}"
-field_value=$(echo "${BASH_REMATCH[2]}"|sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+if [[ -n ${bgp[prefix]} ]];then
+local pov=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://stat.ripe.net/data/prefix-overview/data.json?resource=${bgp[prefix]}")
+bgp[org]=$(echo "$pov"|jq -r '.data.asns[0].holder // ""' 2>/dev/null)
+local whois_json=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://stat.ripe.net/data/whois/data.json?resource=${bgp[prefix]}")
+local auth=$(echo "$whois_json"|jq -r '.data.authorities[0] // ""' 2>/dev/null|tr '[:lower:]' '[:upper:]')
+[[ $auth =~ ^(RIPE|APNIC|ARIN|LACNIC|AFRINIC)$ ]]&&bgp[rir]="$auth"
 fi
-[[ -z $field_value ]]&&continue
-if [[ $field_name == "$last_field_name" ]];then
-getbgp["$field_name"]+=", $field_value"
-elif [[ -z ${getbgp[$field_name]} ]];then
-getbgp["$field_name"]="$field_value"
-last_field_name="$field_name"
-else
-last_field_name=""
-fi
-fi
-done <<<"$CONTENT"
-get_bgp
-calc_upstream $1 "$RESPONSE"
+calc_upstream $1
 calc_ix $1
-calc_peers "$RESPONSE"
+calc_peers $1
+}
+db_ripestat_whois_fallback(){
+[[ -z ${bgp[prefix]} ]]&&return 0
+[[ -n ${bgp[countrycode]} && -n ${bgp[address]} && -n ${bgp[regdate]} ]]&&return 0
+getbgp=()
+local whois_json=$(curl $CurlARG -$1 --user-agent "$UA_Browser" --max-time 10 -Ls "https://stat.ripe.net/data/whois/data.json?resource=${bgp[prefix]}")
+if echo "$whois_json"|jq -e '.data.records' >/dev/null 2>&1;then
+while IFS=$'\t' read -r k v;do
+[[ -z $k || -z $v ]]&&continue
+k="${k,,}"
+[[ -z ${getbgp[$k]} ]]&&getbgp["$k"]="$v"
+done < <(echo "$whois_json"|jq -r '.data.records[]?[]? | "\(.key // "")\t\(.value // "")"' 2>/dev/null)
+get_bgp
+fi
 }
 db_henet(){
 local temp_info="$Font_Cyan$Font_B${sinfo[bgp]}${Font_I}HE.NET $Font_Suffix"
@@ -2972,9 +2984,9 @@ netdata='{
 [[ $2 -eq 4 ]]&&hide_ipv4 $IP
 [[ $2 -eq 6 ]]&&hide_ipv6 $IP
 countRunTimes
-[[ $mode_skip != *"1"* || $mode_skip != *"3"* ]]&&db_bgptools $2
+[[ $mode_skip != *"1"* || $mode_skip != *"3"* ]]&&db_ripestat $2
 [[ $mode_skip != *"1"* ]]&&db_henet $2
-[[ $mode_skip != *"1"* && $2 -eq 4 && -n ${bgp[prefixnum]} ]]&&get_neighbor
+[[ $mode_skip != *"1"* ]]&&db_ripestat_whois_fallback $2
 getnat=()
 [[ $mode_skip != *"2"* && $2 -eq 4 ]]&&get_nat
 [[ $mode_skip != *"2"* ]]&&get_tcp
