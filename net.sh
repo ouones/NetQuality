@@ -1111,10 +1111,84 @@ gettcp[qdisc]=$(sysctl -n net.core.default_qdisc 2>/dev/null|awk '{$1=$1};1'||ec
 gettcp[rmem]=$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null|awk '{$1=$1};1'||echo "N/A")
 gettcp[wmem]=$(sysctl -n net.ipv4.tcp_wmem 2>/dev/null|awk '{$1=$1};1'||echo "N/A")
 }
+calc_max_threads(){
+local default_max=$1
+local mem_per_task=$2
+local pids_per_task=$3
+local max_threads=$default_max
+local available_memory=1024
+if [[ "$(uname)" != "Darwin" ]];then
+available_memory=$(free -m 2>/dev/null|awk '/Mem:/ {print $7}')
+[[ $available_memory =~ ^[0-9]+$ ]]||available_memory=1024
+fi
+local max_by_mem=$((available_memory / mem_per_task))
+((max_by_mem<1))&&max_by_mem=1
+((max_by_mem<max_threads))&&max_threads=$max_by_mem
+local min_free_pids=""
+local cg_rel=""
+local cg_root=""
+if [[ -r /proc/self/cgroup ]];then
+cg_rel=$(awk -F: '$1 == "0" && $2 == "" {print $3; exit}' /proc/self/cgroup 2>/dev/null)
+if [[ -n $cg_rel && -d /sys/fs/cgroup ]];then
+cg_root="/sys/fs/cgroup"
+else
+cg_rel=$(awk -F: '$2 ~ /(^|,)pids(,|$)/ {print $3; exit}' /proc/self/cgroup 2>/dev/null)
+[[ -n $cg_rel && -d /sys/fs/cgroup/pids ]]&&cg_root="/sys/fs/cgroup/pids"
+fi
+fi
+if [[ -n $cg_root ]];then
+local cur_path="$cg_root"
+local segs=()
+IFS='/' read -ra segs <<<"${cg_rel#/}"
+local idx=-1
+while ((idx < ${#segs[@]}));do
+if ((idx >= 0));then
+[[ -z ${segs[$idx]} ]]&&{ ((idx++)); continue; }
+cur_path="$cur_path/${segs[$idx]}"
+fi
+if [[ -r "$cur_path/pids.max" && -r "$cur_path/pids.current" ]];then
+local pmax pcur pfree
+pmax=$(<"$cur_path/pids.max")
+pcur=$(<"$cur_path/pids.current")
+if [[ $pmax =~ ^[0-9]+$ && $pcur =~ ^[0-9]+$ ]];then
+pfree=$((pmax - pcur))
+if [[ -z $min_free_pids ]]||((pfree < min_free_pids));then
+min_free_pids=$pfree
+fi
+fi
+fi
+((idx++))
+done
+fi
+if [[ -n $min_free_pids ]];then
+local free_pids=$((min_free_pids - 10))
+((free_pids<pids_per_task))&&free_pids=$pids_per_task
+local max_by_pids=$((free_pids / pids_per_task))
+((max_by_pids<1))&&max_by_pids=1
+((max_by_pids<max_threads))&&max_threads=$max_by_pids
+fi
+local ulimit_u
+ulimit_u=$(ulimit -u 2>/dev/null)
+if [[ $ulimit_u =~ ^[0-9]+$ ]];then
+local proc_cur
+proc_cur=$(ps -eLf 2>/dev/null|wc -l)
+if [[ $proc_cur =~ ^[0-9]+$ ]];then
+local free_u=$((ulimit_u - proc_cur - 10))
+((free_u<pids_per_task))&&free_u=$pids_per_task
+local max_by_u=$((free_u / pids_per_task))
+((max_by_u<1))&&max_by_u=1
+((max_by_u<max_threads))&&max_threads=$max_by_u
+fi
+fi
+((max_threads<1))&&max_threads=1
+echo "$max_threads"
+}
 calculate_delay(){
 local delay=0x2800
 local num1=$1
 local num2=$2
+[[ $num1 =~ ^[0-9]+(\.[0-9]+)?$ ]]||num1=0.00
+[[ $num2 =~ ^[0-9]+(\.[0-9]+)?$ ]]||num2=0.00
 if [[ $(echo "$num1 > 0 && $num1 <= 80"|bc) -eq 1 ]];then
 delay=$((delay+0x40))
 elif [[ $(echo "$num1 > 80 && $num1 <= 160"|bc) -eq 1 ]];then
@@ -1201,7 +1275,7 @@ count=0
 lost=""
 for i in $(seq 1 $ping_test_count);do
 numbers=${pout[$province$j$ipv$i]}
-if [[ $numbers =~ ^0\.0*$ ]];then
+if [[ -z $numbers || ! $numbers =~ ^[0-9]+(\.[0-9]+)?$ || $numbers =~ ^0\.0*$ ]];then
 lost="$Font_Red"
 else
 total=$(echo "$total + $numbers"|bc)
@@ -1248,11 +1322,7 @@ show_progress_bar "$temp_info" $((50-${sinfo[ldelay]}))&
 bar_pid="$!"&&disown "$bar_pid"
 trap "kill_progress_bar" RETURN
 [[ $mode_ping -eq 1 ]]&&ping_test_count=44
-local max_threads=93
-local available_memory=1024
-[[ "$(uname)" != "Darwin" ]]&&available_memory=$(free -m|awk '/Mem:/ {print $7}')
-local max_threads_by_memory=$(echo "$available_memory / 8"|bc)
-((max_threads_by_memory<max_threads))&&max_threads=$max_threads_by_memory
+local max_threads=$(calc_max_threads 93 8 5)
 local current_threads=0
 local tmpresult=$(for i in $(seq 1 $ping_test_count)
 do
@@ -1584,11 +1654,7 @@ rdomain[6]="sh-cm-v$ipv.ip.zstaticcdn.com"
 rdomain[7]="gd-ct-v$ipv.ip.zstaticcdn.com"
 rdomain[8]="gd-cu-v$ipv.ip.zstaticcdn.com"
 rdomain[9]="gd-cm-v$ipv.ip.zstaticcdn.com"
-local max_threads=18
-local available_memory=1024
-[[ "$(uname)" != "Darwin" ]]&&available_memory=$(free -m|awk '/Mem:/ {print $7}')
-local max_threads_by_memory=$(echo "$available_memory / 28"|bc)
-((max_threads_by_memory<max_threads))&&max_threads=$max_threads_by_memory
+local max_threads=$(calc_max_threads 18 28 10)
 local current_threads=0
 local tmpresult=$(for i in $(seq 1 18)
 do
@@ -1895,11 +1961,7 @@ rdomain[1]="${pcode[$mode_route_pv]}-ct-v$ipv.ip.zstaticcdn.com"
 rdomain[2]="${pcode[$mode_route_pv]}-cu-v$ipv.ip.zstaticcdn.com"
 rdomain[3]="${pcode[$mode_route_pv]}-cm-v$ipv.ip.zstaticcdn.com"
 fi
-local max_threads=18
-local available_memory=1024
-[[ "$(uname)" != "Darwin" ]]&&available_memory=$(free -m|awk '/Mem:/ {print $7}')
-local max_threads_by_memory=$(echo "$available_memory / 28"|bc)
-((max_threads_by_memory<max_threads))&&max_threads=$max_threads_by_memory
+local max_threads=$(calc_max_threads 18 28 10)
 local current_threads=0
 local tmpresult=$(for i in $(seq 0 $rmtestnum)
 do
@@ -2183,7 +2245,7 @@ count=0
 lost=""
 for i in $(seq 1 $pingww_test_count);do
 numbers=${ipout[$key$ipv$i]}
-if [[ $numbers =~ ^0\.0*$ ]];then
+if [[ -z $numbers || ! $numbers =~ ^[0-9]+(\.[0-9]+)?$ || $numbers =~ ^0\.0*$ ]];then
 lost="$Font_Red"
 else
 total=$(echo "$total + $numbers"|bc)
@@ -2256,11 +2318,7 @@ local temp_info="$Font_Cyan$Font_B${sinfo[delayww]}$Font_Suffix"
 show_progress_bar "$temp_info" $((50-${sinfo[ldelayww]}))&
 bar_pid="$!"&&disown "$bar_pid"
 trap "kill_progress_bar" RETURN
-local max_threads=10
-local available_memory=1024
-[[ "$(uname)" != "Darwin" ]]&&available_memory=$(free -m|awk '/Mem:/ {print $7}')
-local max_threads_by_memory=$(echo "$available_memory / 8"|bc)
-((max_threads_by_memory<max_threads))&&max_threads=$max_threads_by_memory
+local max_threads=$(calc_max_threads 10 8 5)
 local current_threads=0
 local tmpresult=$(for i in $(seq 1 $pingww_test_count)
 do
