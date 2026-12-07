@@ -793,21 +793,38 @@ if ! echo "$lg_json"|jq -e '.data.rrcs' >/dev/null 2>&1;then
 conn[upstreams]=-1
 return 1
 fi
-local parsed=$(echo "$lg_json"|jq -r --arg target "$target_asn" '
+local tier1_json='["174","701","1239","1299","2914","3257","3320","3356","3491","5511","6453","6461","6762","6830","7018","12956"]'
+local parsed=$(echo "$lg_json"|jq -r --arg target "$target_asn" --argjson tier1 "$tier1_json" '
+  ($tier1 | map({(.): true}) | add) as $t1 |
   [ .data.rrcs[]?.peers[]?.as_path // empty
     | split(" ") | map(select(test("^[0-9]+$")))
     | reduce .[] as $a ([]; if length == 0 or .[-1] != $a then . + [$a] else . end)
-    | select(length > 0)
+    | select(length >= 2 and .[-1] == $target)
   ] as $paths |
-  {
-    upstreams: ([ $paths[] | select(length >= 2 and .[-1] == $target) | .[-2] ] | unique),
-    all_asns: ([ $paths[][] ] | unique)
-  } |
+  # Valley-free transit graph (matching bgp.tools pathimg):
+  # Keep only the suffix from the last Tier-1 before target up to target.
+  [ $paths[] |
+    .[:-1] as $prefix |
+    ([ range(0; $prefix | length) | select($t1[$prefix[.]]) ] | last) as $last_t1 |
+    select($last_t1 != null) |
+    $prefix[$last_t1:]
+  ] as $transit_suffixes |
+  (if ($transit_suffixes | length) > 0 then
+    {
+      upstreams: ([ $transit_suffixes[] | .[-1] | select(. != $target) ] | unique),
+      nodes: ([ $transit_suffixes[][] | select(. != $target) ] | unique)
+    }
+  else
+    {
+      upstreams: ([ $paths[] | .[-2] | select(. != $target) ] | unique),
+      nodes: ([ $paths[] | .[-2] | select(. != $target) ] | unique)
+    }
+  end) |
   "UPSTREAMS:" + (.upstreams | join(" ")),
-  "ALL:" + (.all_asns | join(" "))
+  "NODES:" + (.nodes | join(" "))
 ')
 local upstreams_str=$(echo "$parsed"|sed -n 's/^UPSTREAMS://p')
-local all_asns_str=$(echo "$parsed"|sed -n 's/^ALL://p')
+local nodes_str=$(echo "$parsed"|sed -n 's/^NODES://p')
 local -A upstream_set=()
 local u
 for u in $upstreams_str;do
@@ -823,7 +840,7 @@ cupstream[$id]=false
 ((id++))
 local -A added_set=()
 local a
-for a in $(echo "$all_asns_str"|tr ' ' '\n'|sort -n);do
+for a in $(echo "$nodes_str"|tr ' ' '\n'|sort -n);do
 [[ -z $a || $a == "$target_asn" ]]&&continue
 if [[ -n ${tier1_map[$a]} ]];then
 casn[$id]="$a"
@@ -835,8 +852,8 @@ added_set[$a]=1
 ((id++))
 fi
 done
-for u in $(echo "${!upstream_set[@]}"|tr ' ' '\n'|sort -n);do
-[[ -z $u || -n ${added_set[$u]} ]]&&continue
+for u in $(echo "$nodes_str"|tr ' ' '\n'|sort -n);do
+[[ -z $u || $u == "$target_asn" || -n ${added_set[$u]} ]]&&continue
 casn[$id]="$u"
 local short_name="${AS_MAPPING[AS$u]}"
 if [[ -z $short_name ]];then
@@ -852,10 +869,11 @@ fi
 corg[$id]="$short_name"
 ctarget[$id]=false
 ctier1[$id]=false
-cupstream[$id]=true
+[[ -n ${upstream_set[$u]} ]]&&cupstream[$id]=true||cupstream[$id]=false
+added_set[$u]=1
 ((id++))
 done
-if [[ -n ${tier1_map[$target_asn]} && ${#upstream_set[@]} -eq 0 ]];then
+if [[ -n ${tier1_map[$target_asn]} ]];then
 conn[upstreams]=-2
 else
 conn[upstreams]=${#upstream_set[@]}
