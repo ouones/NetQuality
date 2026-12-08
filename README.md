@@ -4,7 +4,9 @@
 <a href="/LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="license" /></a>  
 </p>
 
-## 网络质量体检脚本  -  [Network Quality Check Script (EN)](https://github.com/xykt/NetQuality/blob/main/README_EN.md)
+## 网络质量体检脚本  -  [Network Quality Check Script (EN)](https://github.com/ouones/NetQuality/blob/main/README_EN.md)
+
+> 本仓库基于上游 [xykt/NetQuality](https://github.com/xykt/NetQuality) 维护与增强，重点改进了 BGP 数据源稳定性与容器环境并发兼容性。
 
 **支持OS/Platform：Ubuntu | Debian | Linux Mint | Fedora | Red Hat Enterprise Linux (RHEL) | CentOS | Arch Linux | Manjaro | Alpine Linux | AlmaLinux | Rocky Linux | macOS | Anolis OS | Alibaba Cloud Linux | SUSE Linux | openSUSE | Void Linux | Windows (via Docker)**
 
@@ -12,13 +14,14 @@
 - 支持IPv4/IPv6双栈查询
 - 精美排版，直观显示，多终端单屏优化展示，便于截图分享
 - BGP信息、本地策略、接入信息、三网TCP大包延迟、三网回程路由、国内测速、国际互连七大模块
-- 基础数据源自*BGP.TOOLS*及*BGP.HE.NET*数据库
+- 基础数据源自*RIPEstat*、*PeeringDB*及*BGP.HE.NET*数据库（已替换易受限的*BGP.TOOLS*网页抓取，并优化无谷 Transit 上游识别）
 - 上游及接入信息直观展示
 - 中国大陆地区31个省/市/自治区电信/联通/移动三网回程延迟
 - 基于*SPEEDTEST.NET*的中国大陆（含大湾区）三网网速测试
 - 基于*NextTrace*的三网回程完整路由展示
 - 全球五大洲网速及延迟测试
 - 延迟模式、低数据模式、跳过任意章节，多种测试方式弹性选择
+- 容器与低配环境并发自适应：自动结合内存与 cgroup/ulimit 进程配额限制并发，避免 LXD/systemd 容器下触发 `fork` 失败与计算报错
 - Json输出便于大数据分析
 
 #### 屏幕截图
@@ -34,6 +37,8 @@
 ## 使用方法
 
 ### 便捷模式：交互界面
+
+> 注：便捷交互菜单及下方 Docker 镜像目前仍指向上游版本；如需使用本仓库的增强修复版，请直接使用「参数运行」中的命令。
 
 ![Net](https://github.com/xykt/ScriptMenu/raw/main/res/Net_CN.png)
 
@@ -59,86 +64,97 @@ docker run --rm --net=host -it xykt/check -N & docker rmi xykt/check > NUL 2>&1
 
 ##### 默认双栈检测：
 ````bash
-bash <(curl -Ls https://Net.Check.Place)
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh)
 ````
 
 ##### 只检测IPv4结果：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -4
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -4
 ````
 
 ##### 只检测IPv6结果：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -6
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -6
 ````
 
 ##### 延迟模式：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -P
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -P
 ````
 
 ##### 完整路由模式（TCP大包）：
 ```bash
-bash <(curl -Ls https://Net.Check.Place) -R [大陆地区省级行政区名称或中/英文简称]
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -R [大陆地区省级行政区名称或中/英文简称]
 ```
 缺省状态默认检测北京、上海、广东三地
 ```bash
-bash <(curl -Ls https://Net.Check.Place) -R
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -R
 ```
 指定参数可检测任意大陆省级行政区（以下任选其一）
 ```bash
-bash <(curl -Ls https://Net.Check.Place) -R 桂
-bash <(curl -Ls https://Net.Check.Place) -R 广西
-bash <(curl -Ls https://Net.Check.Place) -R 广西壮族自治区
-bash <(curl -Ls https://Net.Check.Place) -R GX
-bash <(curl -Ls https://Net.Check.Place) -R gx
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -R 桂
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -R 广西
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -R 广西壮族自治区
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -R GX
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -R gx
 ```
 
 ##### 低数据模式：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -L
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -L
 ````
 
-##### 跳过任意章节：
+##### 跳过任意章节（按需组合检测）：
+章节编号对应：`1` BGP信息、`2` 本地策略、`3` 接入信息（上游/IX）、`4` 三网TCP大包延迟、`5` 三网回程路由、`6` 国内测速、`7` 国际互连。
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -S 1234567
+# 跳过指定章节（示例：跳过 6、7 测速模块）
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -S 67
+
+# 只检测 BGP 信息、本地策略与上游接入信息（保留 1/2/3）
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -S 4567
+
+# 仅检测 BGP 信息（仅保留 1）
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -S 234567
+
+# 只检测 BGP 信息、上游接入与三网回程路由（保留 1/3/5）
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -S 2467
 ````
 
 ##### 中英文双语支持：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -l cn|en
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -l cn|en
 ````
 
-##### JSON输出（[输出示例](https://github.com/xykt/NetQuality/blob/main/res/output.json)）：
+##### JSON输出（[输出示例](https://github.com/ouones/NetQuality/blob/main/res/output.json)）：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -j
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -j
 ````
 
 ##### 输出报告ANSI/JSON/纯文本至文件：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -o /path/to/file.ansi
-bash <(curl -Ls https://Net.Check.Place) -o /path/to/file.json
-bash <(curl -Ls https://Net.Check.Place) -o /path/to/file.txtoranyother
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -o /path/to/file.ansi
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -o /path/to/file.json
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -o /path/to/file.txtoranyother
 ````
 
 ##### 跳过检测系统及安装依赖：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -n
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -n
 ````
 
 ##### 自动安装依赖：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -y
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -y
 ````
 
 ##### 报告展示完整IP地址：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -f
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -f
 ````
 
 ##### 隐私模式——禁用在线报告生成功能：
 ````bash
-bash <(curl -Ls https://Net.Check.Place) -p
+bash <(curl -Ls https://raw.githubusercontent.com/ouones/NetQuality/main/net.sh) -p
 ````
 
 ##### Docker（支持运行参数，须在```&```前插入）：
@@ -153,6 +169,12 @@ docker run --rm --net=host -it xykt/netquality & docker rmi xykt/netquality > NU
 ````
 
 ## 脚本更新
+
+2026/12/08 优化 BGP 上游识别逻辑，基于无谷（valley-free）路径提取 Transit 上游，使上游接入信息更准确
+
+2026/12/08 新增容器与低配环境并发自适应控制，结合内存与 cgroup/ulimit 进程配额限制并发并对延迟计算增加数值校验，修复 LXD/systemd 等容器下的 fork 失败与 `bc` 刷屏报错
+
+2026/12/07 将 BGP 信息数据源由 `bgp.tools` 网页抓取替换为官方 RIPEstat 与 PeeringDB API，提升查询稳定性
 
 2026/01/15 17:50 修复不规范JSON
 
