@@ -1,3 +1,9 @@
+## Conventions
+
+### README sync
+
+When adding or changing user-facing features, update both the feature list and `## 脚本更新` changelog in `README.md` before finishing the task.
+
 ## Agent skills
 
 ### Issue tracker
