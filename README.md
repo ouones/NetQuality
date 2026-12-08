@@ -6,7 +6,7 @@
 
 ## 网络质量体检脚本  -  [Network Quality Check Script (EN)](https://github.com/ouones/NetQuality/blob/main/README_EN.md)
 
-> 本仓库基于上游 [xykt/NetQuality](https://github.com/xykt/NetQuality) 维护与增强，重点改进了 BGP 数据源稳定性与容器环境并发兼容性。
+> 本仓库基于上游 [xykt/NetQuality](https://github.com/xykt/NetQuality) 维护与增强，重点改进了 BGP 数据源稳定性、容器环境并发兼容性与无发包权限环境下的优雅降级体验。
 
 **支持OS/Platform：Ubuntu | Debian | Linux Mint | Fedora | Red Hat Enterprise Linux (RHEL) | CentOS | Arch Linux | Manjaro | Alpine Linux | AlmaLinux | Rocky Linux | macOS | Anolis OS | Alibaba Cloud Linux | SUSE Linux | openSUSE | Void Linux | Windows (via Docker)**
 
@@ -22,6 +22,8 @@
 - 全球五大洲网速及延迟测试
 - 延迟模式、低数据模式、跳过任意章节，多种测试方式弹性选择
 - 容器与低配环境并发自适应：自动结合内存与 cgroup/ulimit 进程配额限制并发，避免 LXD/systemd 容器下触发 `fork` 失败与计算报错
+- 工具级发包能力预检与优雅降级：缺少 `CAP_NET_RAW` 权限时自动回退可用工具或快速跳过并明确提示（避免长时间无效重试及误报“丢包/隐藏”），同时保留 BGP、本地策略、接入信息与常规测速结果
+- 无广告纯净运行：已移除启动期赞助商刷屏广告与多余网络请求
 - Json输出便于大数据分析
 
 #### 屏幕截图
@@ -169,6 +171,10 @@ docker run --rm --net=host -it xykt/netquality & docker rmi xykt/netquality > NU
 ````
 
 ## 脚本更新
+
+2026/12/08 新增工具级发包能力预检与优雅降级：按 `mtr` / `nexttrace` 分别基于本机回环预检 `CAP_NET_RAW` 权限；半受限环境回程自动回退 `mtr`，无权限章节快速跳过并单行提示，保留国际互连测速与既有 JSON Schema 兼容
+
+2026/12/08 移除运行期赞助商广告展示及相关素材文件，启动更清爽迅速
 
 2026/12/08 优化 BGP 上游识别逻辑，基于无谷（valley-free）路径提取 Transit 上游，使上游接入信息更准确
 
