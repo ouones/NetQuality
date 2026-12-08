@@ -108,6 +108,7 @@ declare -A sroute
 declare -A siperf
 declare -A sspeedtest
 declare -A stail
+declare -A sraw
 declare ibar=0
 declare bar_pid
 declare ibar_step=0
@@ -134,6 +135,12 @@ declare mode_privacy=0
 declare ping_test_count=10
 declare pingww_test_count=12
 declare usesudo="sudo"
+declare -A cap_raw
+declare -A cap_raw_ipv
+declare delay_skip_raw=0
+declare route_skip_raw=0
+declare iperf_skip_raw=0
+declare iperf_delay_skip_raw=0
 declare netdata
 shelp_lines=(
 "NETWORK QUALITY CHECK SCRIPT 网络质量体检脚本"
@@ -254,6 +261,10 @@ sspeedtest[title]="6. CN NetSpeed $Font_I${Font_U}Send$Font_Suffix ${Font_I}Dela
 siperf[title]="7. Global Network   $Font_I${Font_U}Send$Font_Suffix ${Font_I}Retr ${Font_U}Recv$Font_Suffix ${Font_I}Retr$Font_Suffix||Unit: ms ${Font_U}Mbps$Font_Suffix$Font_I Delay ${Font_U}Send$Font_Suffix ${Font_I}Retr ${Font_U}Recv$Font_Suffix ${Font_I}Retr$Font_Suffix"
 siperf[send]=" Send"
 siperf[recv]=" Receive"
+sraw[nocap]="No Raw Cap"
+sraw[skip]="Missing raw packet capability (CAP_NET_RAW), skipped"
+sraw[tipperm]="Run as root, grant cap_net_raw to mtr/nexttrace, or enable NET_RAW in containers"
+sraw[iperfnote]="Global interconnect delay skipped: missing raw packet capability (CAP_NET_RAW); transfer results are unaffected"
 stail[stoday]="Network Checks Today: "
 stail[stotal]="; Total: "
 stail[thanks]=". Thanks for running xy scripts!"
@@ -352,6 +363,10 @@ sspeedtest[title]="六、国内测速   $Font_I$Font_U发送$Font_Suffix  $Font_
 siperf[title]="七、国际互连   $Font_I延迟 $Font_U发送$Font_Suffix $Font_I重传 $Font_U接收$Font_Suffix $Font_I重传$Font_Suffix||单位：ms ${Font_U}Mbps$Font_Suffix$Font_I  延迟 $Font_U发送$Font_Suffix $Font_I重传 $Font_U接收$Font_Suffix $Font_I重传$Font_Suffix"
 siperf[send]="之发送"
 siperf[recv]="之接收"
+sraw[nocap]="无发包权限"
+sraw[skip]="当前环境缺少发包权限（CAP_NET_RAW），已跳过此项检测"
+sraw[tipperm]="请以 root 运行、为 mtr/nexttrace 赋予 cap_net_raw，或在容器中开启 NET_RAW 权限"
+sraw[iperfnote]="国际互连延迟项因缺少发包权限（CAP_NET_RAW）已跳过，测速结果正常"
 stail[stoday]="今日网络检测量："
 stail[stotal]="；总检测量："
 stail[thanks]="。感谢使用xy系列脚本！"
@@ -1331,7 +1346,49 @@ presu[$province]="$Font_Cyan${pcode[$province]}$prov_space${midresu[${province}1
 fi
 done
 }
+raw_cap_denied(){
+local output="$1"
+[[ -z $output ]]&&return 1
+output=$(echo "$output"|tr '[:upper:]' '[:lower:]')
+local keyword
+for keyword in "operation not permitted" "permission denied" "failure to open ipv4 sockets" "failure to open ipv6 sockets" "cap_net_raw" "must be root" "as root" "root privilege" "superuser" "privileges";do
+[[ $output == *"$keyword"* ]]&&return 0
+done
+return 1
+}
+raw_cap_precheck(){
+local tool="$1"
+local ipv="$2"
+[[ $ipv -eq 6 ]]||ipv=4
+[[ ${cap_raw_ipv[$tool]:-0} -eq $ipv && -n ${cap_raw[$tool]+x} ]]&&return 0
+local target="127.0.0.1"
+[[ $ipv -eq 6 ]]&&target="::1"
+local probe="" rc=0
+case "$tool" in
+mtr)
+probe=$(timeout 3 mtr -"$ipv" --tcp -P 80 -c 1 -n -r "$target" 2>&1)||rc=$?
+;;
+nexttrace)
+probe=$(timeout 3 nexttrace -"$ipv" --tcp -p 80 -q 1 --raw "$target" 2>&1)||rc=$?
+;;
+*)
+return 0
+esac
+cap_raw_ipv[$tool]=$ipv
+if [[ $rc -ne 0 ]]&&raw_cap_denied "$probe";then
+cap_raw[$tool]=0
+else
+cap_raw[$tool]=1
+fi
+return 0
+}
 get_delay(){
+delay_skip_raw=0
+raw_cap_precheck mtr "$1"
+if [[ ${cap_raw[mtr]:-1} -eq 0 ]];then
+delay_skip_raw=1
+return 0
+fi
 local temp_info="$Font_Cyan$Font_B${sinfo[delay]}$Font_Suffix"
 ((ibar_step+=1))
 show_progress_bar "$temp_info" $((50-${sinfo[ldelay]}))&
@@ -1356,7 +1413,19 @@ done
 wait)
 process_pingtestresult "$tmpresult"
 }
+show_raw_skip(){
+local hint="$1"
+echo -ne "\r$Font_Yellow$Font_B${sraw[nocap]}$Font_Suffix$Font_Yellow ${sraw[skip]}$Font_Suffix\n"
+if [[ -n $hint ]];then
+echo -ne "\r$Font_Yellow$Font_I$hint$Font_Suffix\n"
+fi
+}
 show_delay(){
+if [[ $delay_skip_raw -eq 1 ]];then
+echo -ne "\r${sdelay[title]}\n"
+show_raw_skip
+return
+fi
 local count=0
 local resu_per_line=$(((display_max_len+1)/(ping_test_count*3/2+12)))
 if [[ $mode_ping -eq 1 ]];then
@@ -1653,13 +1722,26 @@ fi
 echo "$rnum $tresuww $tresucn"
 }
 get_route(){
+route_skip_raw=0
+local ipv=$1
+local use_nexttrace=1
+local use_mtr=1
+raw_cap_precheck nexttrace "$ipv"
+if [[ ${cap_raw[nexttrace]:-1} -eq 0 || $ipv -eq 6 ]];then
+raw_cap_precheck mtr "$ipv"
+fi
+[[ ${cap_raw[nexttrace]:-1} -eq 0 ]]&&use_nexttrace=0
+[[ ${cap_raw[mtr]:-1} -eq 0 ]]&&use_mtr=0
+if [[ $use_nexttrace -eq 0 && $use_mtr -eq 0 ]];then
+route_skip_raw=1
+return 0
+fi
 ibar_step=19
 local temp_info="$Font_Cyan$Font_B${sinfo[route]}$Font_Suffix"
 ((ibar_step+=1))
 show_progress_bar "$temp_info" $((50-${sinfo[lroute]}))&
 bar_pid="$!"&&disown "$bar_pid"
 trap "kill_progress_bar" RETURN
-local ipv=$1
 local rdomain
 rdomain[1]="bj-ct-v$ipv.ip.zstaticcdn.com"
 rdomain[2]="bj-cu-v$ipv.ip.zstaticcdn.com"
@@ -1676,7 +1758,7 @@ local tmpresult=$(for i in $(seq 1 18)
 do
 local protocol="tcp"
 ((i%2==0))&&protocol="udp"
-if [[ $protocol == "udp" && $ipv == "6" ]];then
+if [[ $use_nexttrace -eq 0 || ($protocol == "udp" && $ipv == "6" && $use_mtr -eq 1) ]];then
 mtr_test "${rdomain[$(((i+1)/2))]}" "$protocol" "$i" "$ipv"&
 else
 nexttrace_test "${rdomain[$(((i+1)/2))]}" "$protocol" "$i" "$ipv"&
@@ -1748,6 +1830,14 @@ return 0
 }
 show_route(){
 echo -ne "\r${sroute[title]}\n"
+if [[ $route_skip_raw -eq 1 ]];then
+if [[ $mode_route -eq 1 ]];then
+show_raw_skip "${sraw[tipperm]}"
+else
+show_raw_skip
+fi
+return
+fi
 if [[ $mode_route -eq 0 ]];then
 echo -ne "\r$Font_Cyan北京TCP：$Font_Green电信 $Font_Suffix${routww[1]}$Font_Green->$Font_Suffix${routcn[1]} || $Font_Green联通$Font_Suffix $Font_Suffix${routww[3]}$Font_Green->$Font_Suffix${routcn[3]} || $Font_Green移动$Font_Suffix $Font_Suffix${routww[5]}$Font_Green->$Font_Suffix${routcn[5]}\n"
 echo -ne "\r$Font_Cyan北京UDP：$Font_Green电信 $Font_Suffix${routww[2]}$Font_Green->$Font_Suffix${routcn[2]} || $Font_Green联通$Font_Suffix $Font_Suffix${routww[4]}$Font_Green->$Font_Suffix${routcn[4]} || $Font_Green移动$Font_Suffix $Font_Suffix${routww[6]}$Font_Green->$Font_Suffix${routcn[6]}\n"
@@ -1936,13 +2026,19 @@ echo "$output"|awk -v rnum="$rnum" '
     }'
 }
 get_route_mode(){
+route_skip_raw=0
+local ipv=$1
+raw_cap_precheck nexttrace "$ipv"
+if [[ ${cap_raw[nexttrace]:-1} -eq 0 ]];then
+route_skip_raw=1
+return 0
+fi
 ibar_step=19
 local temp_info="$Font_Cyan$Font_B${sinfo[moderoute]}$Font_Suffix"
 ((ibar_step+=1))
 show_progress_bar "$temp_info" $((50-${sinfo[lmoderoute]}))&
 bar_pid="$!"&&disown "$bar_pid"
 trap "kill_progress_bar" RETURN
-local ipv=$1
 local rdomain
 rmresu=()
 rmcode[0]=31
@@ -2235,6 +2331,7 @@ echo "$color$(printf '%4s' "$result")$Font_Suffix"
 }
 process_wwpingtestresult(){
 local testresult=$1
+local okipv=$2
 local -A midresu
 local -A midresu2
 local tmp_space
@@ -2245,6 +2342,7 @@ local total
 local count
 local lost
 local result
+local skipdelay=""
 IFS=$'\n' read -r -d '' -a lines <<<"$testresult"
 for line in "${lines[@]}";do
 line=$(echo "$line"|xargs)
@@ -2254,8 +2352,15 @@ index="${parts[1]}${parts[2]}${parts[3]}"
 ipv="${parts[2]}"
 ipout[$index]="${parts[4]}"
 done
+if [[ $iperf_delay_skip_raw -eq 1 ]];then
+ipv="$okipv"
+skipdelay="${Font_D}$(printf '%9s' "--")$Font_Suffix"
+fi
 local keys=($(echo "${!icity[@]}"|tr ' ' '\n'|sort -n))
 for key in "${keys[@]}";do
+if [[ $iperf_delay_skip_raw -eq 1 ]];then
+midresu[$key$ipv]="$skipdelay"
+else
 total=0
 count=0
 lost=""
@@ -2291,6 +2396,7 @@ lost="$Font_Red"
 fi
 iavg[$key]="$avg"
 midresu[$key$ipv]="$Font_Green$result$lost$Font_B$(printf '%3s' "$avg")$Font_Suffix"
+fi
 if [[ $YY == "cn" ]];then
 tmp_space=$((10-${#icity[$key]}*2))
 else
@@ -2304,9 +2410,22 @@ fi
 done
 }
 iperf_test(){
-ibar_step=48
+iperf_skip_raw=0
+iperf_delay_skip_raw=0
+icity=()
+iavg=()
+iresu=()
 local ipv=$1
 local port=0
+raw_cap_precheck mtr "$ipv"
+if [[ ${cap_raw[mtr]:-1} -eq 0 ]];then
+iperf_delay_skip_raw=1
+if [[ $mode_low -eq 1 ]];then
+iperf_skip_raw=1
+return 0
+fi
+fi
+ibar_step=48
 local json_data=$(curl -sL "${rawgithub}main/ref/iperf.json")
 while IFS=" " read -r code server portl portu city cityzh;do
 if [[ $YY == "cn" ]];then
@@ -2328,6 +2447,10 @@ parse_iperf3_result "${idm[$key]}" ${iportl[$key]} ${iportu[$key]} $ipv 1 "${ici
 isout["$key${ipv}3"]=${iperfresu[s]}
 isout["$key${ipv}4"]=${iperfresu[r]}
 done
+fi
+if [[ $iperf_delay_skip_raw -eq 1 ]];then
+process_wwpingtestresult "" "$ipv"
+return 0
 fi
 local temp_info="$Font_Cyan$Font_B${sinfo[delayww]}$Font_Suffix"
 ((ibar_step+=2))
@@ -2354,10 +2477,14 @@ fi
 done
 done
 wait)
-process_wwpingtestresult "$tmpresult"
+process_wwpingtestresult "$tmpresult" "$ipv"
 }
 show_iperf(){
 echo -ne "\r${siperf[title]}\n"
+if [[ $iperf_skip_raw -eq 1 ]];then
+show_raw_skip
+return
+fi
 local count=0
 local keys=($(echo "${!icity[@]}"|tr ' ' '\n'|sort -n))
 for key in "${keys[@]}";do
@@ -2369,6 +2496,7 @@ echo -ne "\r${iresu[$key]}||"
 fi
 done
 ((count%2!=0))&&echo
+[[ $iperf_delay_skip_raw -eq 1 ]]&&echo -ne "\r$Font_Yellow$Font_I${sraw[iperfnote]}$Font_Suffix\n"
 }
 parse_speedtest_result(){
 local tid="$1"
@@ -3046,3 +3174,4 @@ fi
 clear
 [[ $IPV4work -ne 0 && $IPV4check -ne 0 ]]&&check_Net "$IPV4" 4
 [[ $IPV6work -ne 0 && $IPV6check -ne 0 ]]&&check_Net "$IPV6" 6
+exit 0
